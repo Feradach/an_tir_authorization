@@ -1052,6 +1052,105 @@ class ProfileFormWaiverActivationTests(AdditionalCoverageBase):
 
 
 class AddAuthorizationSecurityTests(AdditionalCoverageBase):
+    def test_basket_rejects_sanctioned_style_and_processes_styles_on_both_sides(self):
+        acting_user, acting_person = self.make_person('basket_marshal', 'Basket Marshal')
+        self.grant_authorization(acting_person, self.style_sm_armored)
+        target_user, target_person = self.make_person('basket_target', 'Basket Target')
+        third_style = WeaponStyle.objects.create(name='Two-Handed', discipline=self.discipline_armored)
+        Sanction.objects.create(
+            person=target_person,
+            discipline=self.discipline_armored,
+            style=self.style_polearm_armored,
+            start_date=date.today(),
+            end_date=date.today() + timedelta(days=30),
+            issue_note='Style-specific sanction.',
+            issued_by=acting_user,
+        )
+        self.client.force_login(acting_user)
+
+        response = self.client.post(
+            reverse('fighter', kwargs={'person_id': target_user.id}),
+            {
+                'action': 'add_authorization',
+                'discipline': self.discipline_armored.id,
+                'weapon_styles': [self.style_weapon_armored.id, self.style_polearm_armored.id, third_style.id],
+            },
+            follow=True,
+        )
+
+        self.assertCountEqual(
+            Authorization.objects.filter(person=target_person).values_list('style_id', 'status_id'),
+            [
+                (self.style_weapon_armored.id, self.status_needs_concurrence.id),
+                (third_style.id, self.status_needs_concurrence.id),
+            ],
+        )
+        self.assertIn(
+            'Polearm (Armored Combat) was skipped. '
+            'Cannot issue an authorization while a sanction is active for this style or discipline.',
+            self.messages_for(response),
+        )
+
+    def test_basket_reports_unavailable_and_unauthorized_styles_and_keeps_valid_style(self):
+        acting_user, acting_person = self.make_person('basket_scoped_marshal', 'Basket Scoped Marshal')
+        self.grant_authorization(acting_person, self.style_sm_armored)
+        target_user, target_person = self.make_person('basket_scoped_target', 'Basket Scoped Target')
+        self.client.force_login(acting_user)
+
+        response = self.client.post(
+            reverse('fighter', kwargs={'person_id': target_user.id}),
+            {
+                'action': 'add_authorization',
+                'discipline': self.discipline_rapier.id,
+                'weapon_styles': ['invalid', '999999', self.style_single_rapier.id, self.style_weapon_armored.id],
+            },
+            follow=True,
+        )
+
+        self.assertCountEqual(
+            Authorization.objects.filter(person=target_person).values_list('style_id', flat=True),
+            [self.style_weapon_armored.id],
+        )
+        feedback = self.messages_for(response)
+        self.assertIn('An invalid authorization selection was skipped.', feedback)
+        self.assertIn('Authorization selection 999999 is no longer available.', feedback)
+        self.assertTrue(any(message.startswith('Single Sword (Rapier Combat) was skipped.') for message in feedback))
+
+    def test_basket_checks_witness_eligibility_for_each_discipline(self):
+        officer_user, officer = self.make_person('basket_officer', 'Basket Officer')
+        self.appoint(officer, self.branch_an_tir, self.discipline_auth_officer)
+        marshal_user, marshal = self.make_person('basket_dual_marshal', 'Basket Dual Marshal')
+        self.grant_authorization(marshal, self.style_sm_armored)
+        rapier_marshal = WeaponStyle.objects.create(name='Senior Marshal', discipline=self.discipline_rapier)
+        self.grant_authorization(marshal, rapier_marshal)
+        waiver_expiration = date.today() + relativedelta(years=1)
+        witness_user, witness = self.make_person('basket_witness', 'Basket Witness', waiver_expiration=waiver_expiration)
+        self.grant_authorization(witness, self.style_weapon_armored, marshal=marshal)
+        target_user, target = self.make_person('basket_witness_target', 'Basket Witness Target', waiver_expiration=waiver_expiration)
+        self.client.force_login(officer_user)
+
+        response = self.client.post(
+            reverse('fighter', kwargs={'person_id': target_user.id}),
+            {
+                'action': 'add_authorization',
+                'discipline': self.discipline_rapier.id,
+                'weapon_styles': [self.style_weapon_armored.id, self.style_single_rapier.id],
+                'marshal_id': marshal_user.id,
+                'concurring_fighter_id': witness_user.id,
+            },
+            follow=True,
+        )
+
+        applied = Authorization.objects.get(person=target, style=self.style_weapon_armored)
+        self.assertEqual(applied.status, self.status_active)
+        self.assertEqual(applied.concurring_fighter, witness)
+        self.assertFalse(Authorization.objects.filter(person=target, style=self.style_single_rapier).exists())
+        self.assertIn(
+            f'Single Sword (Rapier Combat) was skipped. {witness.sca_name} was not authorized in '
+            f'Rapier Combat on {date.today().isoformat()} and cannot concur.',
+            self.messages_for(response),
+        )
+
     def test_non_authorization_officer_cannot_spoof_marshal_id(self):
         acting_user, acting_person = self.make_person('addauth_actor', 'AddAuth Actor')
         self.grant_authorization(acting_person, self.style_sm_armored)
@@ -1696,14 +1795,16 @@ class PendingNoteFlowTests(AdditionalCoverageBase):
             {
                 'action': 'add_authorization',
                 'discipline': str(self.discipline_armored.id),
-                'weapon_styles': [str(self.style_jm_armored.id)],
+                'weapon_styles': [str(self.style_jm_armored.id), str(self.style_weapon_armored.id)],
             },
             follow=True,
         )
 
         pending_key = f'pending_authorization_{target_user.id}'
-        self.assertIn(pending_key, self.client.session)
+        self.assertEqual(self.client.session[pending_key]['style_ids'], [str(self.style_jm_armored.id)])
         self.assertFalse(Authorization.objects.filter(person=target_person, style=self.style_jm_armored).exists())
+        combat_auth = Authorization.objects.get(person=target_person, style=self.style_weapon_armored)
+        self.assertEqual(combat_auth.status, self.status_needs_concurrence)
         self.assertIn('Eligibility verified. Please add a note to finalize the marshal promotion.', self.messages_for(first))
 
         second = self.client.post(
@@ -1727,6 +1828,8 @@ class PendingNoteFlowTests(AdditionalCoverageBase):
             ).exists()
         )
         self.assertNotIn(pending_key, self.client.session)
+        combat_auth.refresh_from_db()
+        self.assertEqual(combat_auth.status, self.status_needs_concurrence)
         self.assertEqual(second.status_code, 200)
 
     def test_approve_two_step_flow_requires_note_and_clears_pending_session(self):

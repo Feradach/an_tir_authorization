@@ -1,6 +1,9 @@
 ﻿
 ## [UNRELEASED]
 
+### Fixed
+- When you add several authorizations from a fighter’s page, every selected style is checked. Eligible styles are submitted, and the page explains why each rejected style was skipped.
+
 ## [1.1.12] - 2026-11-25
 ### Added
 - Both password reset pages link to the list of common passwords the site blocks. The list opens directly in your browser.
