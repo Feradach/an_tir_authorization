@@ -8,6 +8,11 @@ Instructions for coding agents working in this repository. Keep changes focused,
 - Public-facing auth workflows exist (login, account recovery, fighter page actions).
 - Roles/permissions are central to behavior (marshal, regional, kingdom officer roles).
 
+## Read-Only Code Access
+
+- The owner grants standing permission to read this project's tracked source code, tests, templates, documentation, configuration templates, and Git history as needed for project work. This covers the local checkout, the project's GitHub repository, and the deployed An Tir checkout.
+- Use read-only Git or file inspection through the configured SSH identity when reading deployed code. Obtain separate authorization to access credentials, live configuration, application data, logs, service permissions, or backup status. Follow Release Hygiene for hosted changes and releases.
+
 ## High-Impact Rules
 - Preserve permission boundaries. Do not loosen auth checks unless explicitly requested.
 - Avoid account/email enumeration in recovery flows unless explicitly approved by the owner.
