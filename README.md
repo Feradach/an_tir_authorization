@@ -243,3 +243,16 @@ ensure that the SCA authorization rules are being correctly enforced and that th
 being respected.
 
 The program also has a MySQL database, a README.md file, and a requirements.txt file.
+
+### Fighter authorization browser test
+
+Install the optional browser test dependencies in the development virtual environment.
+The test runs Chromium against the rendered fighter page and submits its form to Django's isolated test database.
+
+```powershell
+venv\Scripts\python.exe -m pip install -r requirements-browser.txt
+venv\Scripts\python.exe -m playwright install chromium
+venv\Scripts\python.exe manage.py test authorizations.tests.test_authorization_browser --settings=authorizations.tests.test_settings
+```
+
+The regular Django suite skips this browser test when Playwright is absent.

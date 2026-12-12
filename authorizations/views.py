@@ -6538,41 +6538,44 @@ def add_fighter(request):
 def add_authorization(request, person_id):
     """This will add a new authorization to a fighter or update an existing authorization."""
 
+    pending_key = f'pending_authorization_{person_id}'
+    is_pending_submit = request.POST.get('pending_authorization') == '1'
+    pending = None
+    if is_pending_submit:
+        pending = _get_pending_session(request, pending_key)
+        if not pending or pending.get('person_id') != person_id:
+            messages.error(request, 'Pending authorization not found. Please try again.')
+            return redirect('fighter', person_id=person_id)
+
     # Determine the authorizing marshal.
     # Only the Authorization Officer may specify a different marshal via marshal_id.
     authorizing_marshal = request.user
     marshal_id = request.POST.get('marshal_id')
+    if pending:
+        marshal_id = pending.get('authorizing_marshal_id')
+        if marshal_id == request.user.id:
+            marshal_id = None
     requested_marshal_override = bool(marshal_id)
     if marshal_id:
         if is_kingdom_authorization_officer(request.user) or is_kingdom_equestrian_authorization_officer(request.user):
             try:
-                authorizing_marshal = User.objects.get(id=marshal_id)
-            except User.DoesNotExist:
+                authorizing_marshal = User.objects.get(id=marshal_id, merged_into__isnull=True)
+            except (User.DoesNotExist, ValueError):
                 messages.error(request, 'Selected authorizing marshal not found.')
                 return redirect('fighter', person_id=person_id)
         else:
             messages.error(request, 'You are not allowed to specify an authorizing marshal.')
             return redirect('fighter', person_id=person_id)
-    
-    # Get the selected discipline from the form
-    discipline_id = request.POST.get('discipline')
-    if discipline_id:
-        discipline = Discipline.objects.get(id=discipline_id)
-        if requested_marshal_override and (
-            is_kingdom_authorization_officer(request.user)
-            or is_kingdom_equestrian_authorization_officer(request.user)
-        ) and not _kingdom_officer_can_add_for_discipline(request.user, discipline):
-            messages.error(request, _kingdom_officer_scope_error_for_discipline(discipline))
-            return redirect('fighter', person_id=person_id)
-        if not can_authorize_in_discipline(authorizing_marshal, discipline):
-            messages.error(request, f"Error: {authorizing_marshal.person.sca_name} is not a senior marshal in {discipline.name} and cannot authorize authorizations.")
-            return redirect('fighter', person_id=person_id)
 
     if request.method == 'POST':
-        person = Person.objects.get(user_id=person_id)
-        auth_form = CreateAuthorizationForm(request.POST, user=authorizing_marshal)
+        selected_styles = (
+            pending.get('style_ids', []) if pending else sorted(set(request.POST.getlist('weapon_styles')))
+        )
+        if selected_styles:
+            person = Person.objects.get(user_id=person_id)
+            auth_form = CreateAuthorizationForm(user=authorizing_marshal)
+            allowed_discipline_ids = set(auth_form.fields['discipline'].queryset.values_list('id', flat=True))
 
-        if auth_form.is_valid():
             # Helpers for waiver and statuses
             def waiver_current(u):
                 return bool(u.waiver_expiration and u.waiver_expiration > authorization_date)
@@ -6617,24 +6620,9 @@ def add_authorization(request, person_id):
                     return False
                 return not current_renewal_bypasses_kao_verification(authorization)
 
-            pending_key = f'pending_authorization_{person_id}'
-            is_pending_submit = request.POST.get('pending_authorization') == '1'
-            pending_concurring_fighter_user_id = None
-            if is_pending_submit:
-                pending = _get_pending_session(request, pending_key)
-                if not pending:
-                    messages.error(request, 'Pending authorization not found. Please try again.')
-                    return redirect('fighter', person_id=person_id)
-                selected_styles = pending.get('style_ids', [])
-                pending_concurring_fighter_user_id = pending.get('concurring_fighter_user_id')
-                authorization_date_raw = (request.POST.get('authorization_date') or '').strip() or pending.get('authorization_date', '')
-                if not selected_styles:
-                    messages.error(request, 'Pending authorization missing styles. Please try again.')
-                    return redirect('fighter', person_id=person_id)
-            else:
-                sent_styles = request.POST.getlist('weapon_styles')
-                selected_styles = sorted(set(sent_styles))
-                authorization_date_raw = (request.POST.get('authorization_date') or '').strip()
+            authorization_date_raw = (request.POST.get('authorization_date') or '').strip()
+            if pending and not authorization_date_raw:
+                authorization_date_raw = pending.get('authorization_date', '')
 
             authorization_date = date.today()
             if authorization_date_raw:
@@ -6653,17 +6641,12 @@ def add_authorization(request, person_id):
                     ):
                         messages.error(request, 'Only a kingdom authorization officer may set an authorization date.')
                         return redirect('fighter', person_id=person_id)
-                    if discipline_id:
-                        discipline_for_date = Discipline.objects.get(id=discipline_id)
-                        if not _kingdom_officer_can_add_for_discipline(request.user, discipline_for_date):
-                            messages.error(request, _kingdom_officer_scope_error_for_discipline(discipline_for_date))
-                            return redirect('fighter', person_id=person_id)
                 authorization_date = parsed_authorization_date
 
             # Optional KAO-only explicit concurrence when rule 25 concurrence is required.
             concurring_fighter_user_id_raw = (request.POST.get('concurring_fighter_id') or '').strip()
-            if is_pending_submit and pending_concurring_fighter_user_id and not concurring_fighter_user_id_raw:
-                concurring_fighter_user_id_raw = str(pending_concurring_fighter_user_id)
+            if pending and not concurring_fighter_user_id_raw and pending.get('concurring_fighter_user_id'):
+                concurring_fighter_user_id_raw = str(pending['concurring_fighter_user_id'])
             if concurring_fighter_user_id_raw and not (
                 is_kingdom_authorization_officer(request.user)
                 or is_kingdom_equestrian_authorization_officer(request.user)
@@ -6678,7 +6661,9 @@ def add_authorization(request, person_id):
                     messages.error(request, 'Selected concurring fighter not found.')
                     return redirect('fighter', person_id=person_id)
                 try:
-                    concurring_user = User.objects.select_related('person').get(id=concurring_fighter_user_id)
+                    concurring_user = User.objects.select_related('person').get(
+                        id=concurring_fighter_user_id, merged_into__isnull=True,
+                    )
                 except User.DoesNotExist:
                     messages.error(request, 'Selected concurring fighter not found.')
                     return redirect('fighter', person_id=person_id)
@@ -6719,18 +6704,18 @@ def add_authorization(request, person_id):
                     )
                 return concurrence_cache[discipline_id]
 
-            selected_style_ids = [int(style_id) for style_id in selected_styles]
+            selected_style_ids = []
+            for raw_style_id in selected_styles:
+                try:
+                    style_id = int(raw_style_id)
+                except (TypeError, ValueError):
+                    style_id = 0
+                if 0 < style_id <= 2**63 - 1:
+                    selected_style_ids.append(style_id)
+                else:
+                    messages.error(request, 'An invalid authorization selection was skipped.')
             selected_style_map = WeaponStyle.objects.select_related('discipline').in_bulk(selected_style_ids)
             selected_style_ids = _ordered_authorization_basket_style_ids(selected_style_ids, selected_style_map)
-            selected_styles = [str(style_id) for style_id in selected_style_ids]
-
-            if authorization_date != date.today():
-                for selected_style in selected_style_map.values():
-                    if not _legacy_recovery_senior_marshal_interval_exists(
-                        authorizing_marshal.person, selected_style.discipline, authorization_date,
-                    ):
-                        messages.error(request, f'The authorizing marshal was not a Senior Marshal in {selected_style.discipline.name} on {authorization_date.isoformat()}.')
-                        return redirect('fighter', person_id=person_id)
 
             # Snapshot eligibility before any row in this basket is created or renewed.
             for selected_style in selected_style_map.values():
@@ -6743,46 +6728,43 @@ def add_authorization(request, person_id):
                 if concurring_fighter.user_id == authorizing_marshal.id:
                     messages.error(request, 'Concurring fighter must be different from the authorizing marshal.')
                     return redirect('fighter', person_id=person_id)
-                for style_id in selected_style_ids:
-                    style = selected_style_map.get(style_id)
-                    if style and requires_concurrence(style):
-                        if not _legacy_recovery_interval_exists(
-                            concurring_fighter, authorization_date, discipline=style.discipline,
-                        ) or (
-                            authorization_date == date.today()
-                            and not is_authorized_in_discipline(concurring_fighter.user, style.discipline)
-                        ):
-                            messages.error(
-                                request,
-                                f"{concurring_fighter.sca_name} was not authorized in {style.discipline.name} on {authorization_date.isoformat()} and cannot concur."
-                            )
-                            return redirect('fighter', person_id=person_id)
 
-            requires_note = any(marshal_note_required(style_id) for style_id in selected_styles)
-            action_note = _get_action_note(request) if requires_note else ''
-            if requires_note and not action_note:
-                if is_pending_submit:
-                    messages.error(request, 'A note is required when proposing a marshal promotion.')
-                    return redirect('fighter', person_id=person_id)
-                for style_id in selected_styles:
-                    is_valid, mssg = authorization_follows_rules(
-                        marshal=authorizing_marshal,
-                        existing_fighter=person,
-                        style_id=style_id,
-                    )
-                    if not is_valid:
-                        messages.error(request, mssg)
-                        return redirect('fighter', person_id=person_id)
-                request.session[pending_key] = {
-                    'person_id': person_id,
-                    'style_ids': selected_styles,
-                    'authorizing_marshal_id': authorizing_marshal.id,
-                    'concurring_fighter_user_id': concurring_fighter.user_id if concurring_fighter else None,
-                    'authorization_date': authorization_date.isoformat(),
-                    'created_at': datetime.utcnow().isoformat(),
-                }
-                request.session.modified = True
-                messages.info(request, 'Eligibility verified. Please add a note to finalize the marshal promotion.')
+            is_backdated = authorization_date != date.today()
+
+            def style_rejection(style):
+                # The picker can hold styles from several disciplines.
+                discipline = style.discipline
+                if (requested_marshal_override or is_backdated) and not _kingdom_officer_can_add_for_discipline(
+                    request.user, discipline,
+                ):
+                    return _kingdom_officer_scope_error_for_discipline(discipline)
+                if not can_authorize_in_discipline(authorizing_marshal, discipline):
+                    return f'Error: {authorizing_marshal.person.sca_name} is not a senior marshal in {discipline.name} and cannot authorize authorizations.'
+                if style.discipline_id not in allowed_discipline_ids:
+                    return f'{discipline.name} is unavailable for this authorization.'
+                if is_backdated and not _legacy_recovery_senior_marshal_interval_exists(
+                    authorizing_marshal.person, discipline, authorization_date,
+                ):
+                    return f'The authorizing marshal was not a Senior Marshal in {discipline.name} on {authorization_date.isoformat()}.'
+                if concurring_fighter and requires_concurrence(style) and (
+                    not _legacy_recovery_interval_exists(concurring_fighter, authorization_date, discipline=discipline)
+                    or (not is_backdated and not is_authorized_in_discipline(concurring_fighter.user, discipline))
+                ):
+                    return f'{concurring_fighter.sca_name} was not authorized in {discipline.name} on {authorization_date.isoformat()} and cannot concur.'
+                is_valid, reason = authorization_follows_rules(
+                    marshal=authorizing_marshal, existing_fighter=person, style_id=style.id,
+                )
+                return None if is_valid else reason
+
+            def reject_style(style, reason):
+                if len(selected_styles) > 1:
+                    reason = f'{style.name} ({style.discipline.name}) was skipped. {reason}'
+                messages.error(request, reason)
+
+            styles_needing_note = {style_id for style_id in selected_style_map if marshal_note_required(style_id)}
+            action_note = _get_action_note(request) if styles_needing_note or is_pending_submit else ''
+            if is_pending_submit and not action_note:
+                messages.error(request, 'A note is required when proposing a marshal promotion.')
                 return redirect('fighter', person_id=person_id)
 
             def record_note(authorization, action):
@@ -6827,7 +6809,8 @@ def add_authorization(request, person_id):
                     replaced.updated_by = authorizing_marshal
                     replaced.save(update_fields=['status', 'updated_by', 'updated_at'])
 
-            clear_pending_on_exit = bool(is_pending_submit and action_note)
+            pending_style_ids = []
+            success_messages = []
             try:
                 with transaction.atomic():
                     print(f"Debug: Starting authorization process for person {person_id}")
@@ -6837,64 +6820,42 @@ def add_authorization(request, person_id):
                     # Create or update authorizations
                     current_styles = [int(auth.style_id) for auth in existing_authorizations]
                     print(f"Debug: Current authorizations: {current_styles}")
-                    if is_pending_submit:
-                        pending = _get_pending_session(request, pending_key)
-                        if not pending:
-                            messages.error(request, 'Pending authorization not found. Please try again.')
-                            return redirect('fighter', person_id=person_id)
-                        pending_marshal_id = pending.get('authorizing_marshal_id')
-                        if pending_marshal_id:
-                            try:
-                                authorizing_marshal = User.objects.get(id=pending_marshal_id)
-                            except User.DoesNotExist:
-                                messages.error(request, 'Selected authorizing marshal not found.')
-                                return redirect('fighter', person_id=person_id)
-                        pending_concurring_fighter_user_id = pending.get('concurring_fighter_user_id')
-                        if pending_concurring_fighter_user_id and not concurring_fighter:
-                            try:
-                                pending_concurring_user = User.objects.select_related('person').get(
-                                    id=int(pending_concurring_fighter_user_id)
-                                )
-                            except (User.DoesNotExist, TypeError, ValueError):
-                                messages.error(request, 'Selected concurring fighter not found.')
-                                return redirect('fighter', person_id=person_id)
-                            if not hasattr(pending_concurring_user, 'person') or pending_concurring_user.person is None:
-                                messages.error(request, 'Selected concurring fighter has no fighter record.')
-                                return redirect('fighter', person_id=person_id)
-                            concurring_fighter = pending_concurring_user.person
-                        if concurring_fighter and concurring_fighter.user_id == authorizing_marshal.id:
-                            messages.error(request, 'Concurring fighter must be different from the authorizing marshal.')
-                            return redirect('fighter', person_id=person_id)
-                    
-                    for style_id in selected_styles:
+
+                    for style_id in selected_style_ids:
                         print(f"\nDebug: Processing style {style_id}")
                         try:
-                            is_valid, mssg = authorization_follows_rules(marshal=authorizing_marshal, existing_fighter=person,
-                                                                         style_id=style_id)
-                            if not is_valid:
-                                messages.error(request, mssg)
-                                return redirect('fighter', person_id=person_id)
+                            style = selected_style_map.get(style_id)
+                            if style is None:
+                                messages.error(request, f'Authorization selection {style_id} is no longer available.')
+                                continue
+                            rejection = style_rejection(style)
+                            if rejection:
+                                reject_style(style, rejection)
+                                continue
+                            if style_id in styles_needing_note and not action_note:
+                                pending_style_ids.append(str(style_id))
+                                continue
 
                             print(f"Debug: Authorization rules passed for style {style_id}")
 
                             if int(style_id) in current_styles:
                                 update_auth = Authorization.objects.get(person=person, style_id=style_id)
                                 update_auth.marshal = Person.objects.get(user=authorizing_marshal)
-                                
+
                                 # Check if this is a marshal authorization and if it has been expired for more than a year
                                 if update_auth.style.name in ['Senior Marshal', 'Junior Marshal']:
                                     days_expired = (authorization_date - update_auth.effective_expiration).days
                                     is_rejected = update_auth.status and update_auth.status.name == 'Rejected'
                                     if is_rejected or days_expired > 365:  # Treat rejected like long-expired
                                         update_auth.status = AuthorizationStatus.objects.get(name='Awaiting Second Marshal Concurrence')
-                                        messages.success(request, f'Authorization for {update_auth.style.name} pending confirmation.')
+                                        success_messages.append(f'Authorization for {update_auth.style.name} pending confirmation.')
                                     else:
                                         # Marshal authorizations require current membership; never Awaiting Waiver here
                                         if not membership_is_current(person.user):
-                                            messages.error(request, 'Marshal authorizations require a current membership.')
-                                            return redirect('fighter', person_id=person_id)
+                                            reject_style(style, 'Marshal authorizations require a current membership.')
+                                            continue
                                         update_auth.status = active_status
-                                        messages.success(request, f'Existing authorization for {update_auth.style.name} updated successfully!')
+                                        success_messages.append(f'Existing authorization for {update_auth.style.name} updated successfully!')
                                 else:
                                     if requires_concurrence(update_auth.style):
                                         if concurring_fighter:
@@ -6902,52 +6863,46 @@ def add_authorization(request, person_id):
                                             if existing_authorization_routes_to_kingdom_review(update_auth):
                                                 update_auth.status = kingdom_review_status_for_style(update_auth.style)
                                                 if update_auth.status == needs_kingdom_equestrian_waiver_status:
-                                                    messages.success(
-                                                        request,
+                                                    success_messages.append(
                                                         f'Concurrence recorded for {update_auth.style.name}. Authorization submitted for Kingdom equestrian waiver review.'
                                                     )
                                                 else:
-                                                    messages.success(
-                                                        request,
+                                                    success_messages.append(
                                                         f'Concurrence recorded for {update_auth.style.name}. Authorization submitted to Kingdom for approval.'
                                                     )
                                             else:
                                                 update_auth.status = active_status if waiver_current(person.user) else pending_waiver_status
                                                 if update_auth.status == active_status:
-                                                    messages.success(
-                                                        request,
+                                                    success_messages.append(
                                                         f'Existing authorization for {update_auth.style.name} updated successfully with concurrence.'
                                                     )
                                                 else:
-                                                    messages.success(
-                                                        request,
+                                                    success_messages.append(
                                                         f'Existing authorization for {update_auth.style.name} pending waiver after concurrence.'
                                                     )
                                         else:
                                             update_auth.status = needs_concurrence_status
                                             update_auth.concurring_fighter = None
-                                            messages.success(request, f'Authorization for {update_auth.style.name} requires concurrence from another authorized fighter.')
+                                            success_messages.append(f'Authorization for {update_auth.style.name} requires concurrence from another authorized fighter.')
                                     else:
                                         update_auth.concurring_fighter = None
                                         if existing_authorization_routes_to_kingdom_review(update_auth):
                                             update_auth.status = kingdom_review_status_for_style(update_auth.style)
                                             if update_auth.status == needs_kingdom_equestrian_waiver_status:
-                                                messages.success(
-                                                    request,
+                                                success_messages.append(
                                                     f'Authorization for {update_auth.style.name} submitted for Kingdom equestrian waiver review.'
                                                 )
                                             else:
-                                                messages.success(
-                                                    request,
+                                                success_messages.append(
                                                     f'Authorization for {update_auth.style.name} submitted to Kingdom for approval.'
                                                 )
                                         else:
                                             update_auth.status = active_status if waiver_current(person.user) else pending_waiver_status
                                             if update_auth.status == active_status:
-                                                messages.success(request, f'Existing authorization for {update_auth.style.name} updated successfully!')
+                                                success_messages.append(f'Existing authorization for {update_auth.style.name} updated successfully!')
                                             else:
-                                                messages.success(request, f'Existing authorization for {update_auth.style.name} pending waiver.')
-                                
+                                                success_messages.append(f'Existing authorization for {update_auth.style.name} pending waiver.')
+
                                 update_auth.expiration = calculate_authorization_expiration(
                                     person,
                                     update_auth.style,
@@ -6961,7 +6916,6 @@ def add_authorization(request, person_id):
                                     record_note(update_auth, 'marshal_proposed')
 
                             else:
-                                style = WeaponStyle.objects.get(id=style_id)
                                 if style.name in ['Senior Marshal', 'Junior Marshal']:
                                     expiration = calculate_authorization_expiration(
                                         person,
@@ -6978,7 +6932,7 @@ def add_authorization(request, person_id):
                                         updated_by=authorizing_marshal,
                                     )
                                     record_note(new_auth, 'marshal_proposed')
-                                    messages.success(request, f'Authorization for {style.name} pending confirmation.')
+                                    success_messages.append(f'Authorization for {style.name} pending confirmation.')
                                 else:
                                     expiration = calculate_authorization_expiration(
                                         person,
@@ -7020,7 +6974,7 @@ def add_authorization(request, person_id):
                                                     person.user.waiver_expiration = expiration
                                                     person.user.save()
                                                 deactivate_replaced_youth_authorizations(new_auth)
-                                            messages.success(request, success_message)
+                                            success_messages.append(success_message)
                                         else:
                                             new_auth = Authorization.objects.create(
                                                 person=person,
@@ -7032,7 +6986,7 @@ def add_authorization(request, person_id):
                                                 created_by=authorizing_marshal,
                                                 updated_by=authorizing_marshal,
                                             )
-                                            messages.success(request, f'Authorization for {style.name} requires concurrence from another authorized fighter.')
+                                            success_messages.append(f'Authorization for {style.name} requires concurrence from another authorized fighter.')
                                     else:
                                         if routes_to_kingdom_review(style):
                                             status_to_set = kingdom_review_status_for_style(style)
@@ -7046,12 +7000,11 @@ def add_authorization(request, person_id):
                                                 updated_by=authorizing_marshal,
                                             )
                                             if status_to_set == needs_kingdom_equestrian_waiver_status:
-                                                messages.success(
-                                                    request,
+                                                success_messages.append(
                                                     f'Authorization for {style.name} submitted for Kingdom equestrian waiver review.'
                                                 )
                                             else:
-                                                messages.success(request, f'Authorization for {style.name} submitted to Kingdom for approval.')
+                                                success_messages.append(f'Authorization for {style.name} submitted to Kingdom for approval.')
                                         else:
                                             status_to_set = active_status if waiver_current(person.user) else pending_waiver_status
                                             new_auth = Authorization.objects.create(
@@ -7064,9 +7017,9 @@ def add_authorization(request, person_id):
                                                 updated_by=authorizing_marshal,
                                             )
                                             if status_to_set == active_status:
-                                                messages.success(request, f'Authorization for {style.name} created successfully!')
+                                                success_messages.append(f'Authorization for {style.name} created successfully!')
                                             else:
-                                                messages.success(request, f'Authorization for {style.name} pending waiver.')
+                                                success_messages.append(f'Authorization for {style.name} pending waiver.')
                                         # Only push waiver when the new auth is Active
                                         if status_to_set == active_status:
                                             if (not person.user.waiver_expiration) or (person.user.waiver_expiration < expiration):
@@ -7080,6 +7033,19 @@ def add_authorization(request, person_id):
                             transaction.set_rollback(True)
                             return redirect('fighter', person_id=person_id)
 
+                for success_message in success_messages:
+                    messages.success(request, success_message)
+                if pending_style_ids:
+                    request.session[pending_key] = {
+                        'person_id': person_id,
+                        'style_ids': pending_style_ids,
+                        'authorizing_marshal_id': authorizing_marshal.id,
+                        'concurring_fighter_user_id': concurring_fighter.user_id if concurring_fighter else None,
+                        'authorization_date': authorization_date.isoformat(),
+                        'created_at': datetime.utcnow().isoformat(),
+                    }
+                    request.session.modified = True
+                    messages.info(request, 'Eligibility verified. Please add a note to finalize the marshal promotion.')
                 return redirect('fighter', person_id=person_id)
 
             except Exception as e:
@@ -7087,15 +7053,18 @@ def add_authorization(request, person_id):
                 messages.error(request, f'Error during authorization process: {str(e)}')
                 return redirect('fighter', person_id=person_id)
             finally:
-                if clear_pending_on_exit and pending_key in request.session:
+                if is_pending_submit and pending_key in request.session:
                     del request.session[pending_key]
                     request.session.modified = True
-        else:
-            messages.error(request, 'Please fix the errors below.')
-            return redirect('fighter', person_id=person_id)
+
+        messages.error(
+            request,
+            'Pending authorization missing styles. Please try again.' if pending else 'Select at least one authorization.',
+        )
     else:
-        messages.error(request, f'Incorrect method passed.')
-        return redirect('fighter', person_id=person_id)
+        messages.error(request, 'Incorrect method passed.')
+    return redirect('fighter', person_id=person_id)
+
 
 @login_required
 def user_account(request, user_id):
