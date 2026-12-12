@@ -7220,6 +7220,11 @@ class SupportingDocumentsViewTests(ViewTestBase):
 
 
 class RoadmapViewTests(ViewTestBase):
+    changelog_with_unreleased = (
+        '## [UNRELEASED]\n\n### Fixed\n- Upcoming fix.\n\n'
+        '## [1.1.0] - 2026-01-01\n\n### Fixed\n- Released fix.\n'
+    )
+
     def test_roadmap_includes_changelog_grouped_by_major_version(self):
         response = self.client.get(reverse('roadmap'))
 
@@ -7232,18 +7237,23 @@ class RoadmapViewTests(ViewTestBase):
 
     @override_settings(RELEASE_ENV='')
     def test_roadmap_shows_unreleased_changelog_outside_production(self):
-        response = self.client.get(reverse('roadmap'))
+        with patch('authorizations.views._load_changelog_text', return_value=self.changelog_with_unreleased):
+            response = self.client.get(reverse('roadmap'))
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Version Unreleased')
+        self.assertContains(response, 'Upcoming fix.')
+        self.assertContains(response, 'Released fix.')
 
     @override_settings(RELEASE_ENV='production')
     def test_roadmap_hides_unreleased_changelog_in_production(self):
-        response = self.client.get(reverse('roadmap'))
+        with patch('authorizations.views._load_changelog_text', return_value=self.changelog_with_unreleased):
+            response = self.client.get(reverse('roadmap'))
 
         self.assertEqual(response.status_code, 200)
         self.assertNotContains(response, 'Version Unreleased')
-        self.assertNotContains(response, 'Officer appointments and paper authorization entry')
+        self.assertNotContains(response, 'Upcoming fix.')
+        self.assertContains(response, 'Released fix.')
 
     def test_changelog_standalone_route_is_removed(self):
         response = self.client.get('/changelog/')
