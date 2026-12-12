@@ -1,6 +1,7 @@
 ﻿
 ## [UNRELEASED]
 
+## [1.1.13] - 2026-12-16
 ### Fixed
 - When you add several authorizations from a fighter’s page, every selected style is checked. Eligible styles are submitted, and the page explains why each rejected style was skipped.
 
