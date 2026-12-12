@@ -1,7 +1,7 @@
 # Deployment Workflow
 
 ## Purpose
-This document is the authoritative branch, staging, production, and rollback workflow, whether one person or several volunteers contribute. Use it unless the owner explicitly approves a different plan. Last updated 2026-11-25.
+This document is the authoritative branch, staging, production, and rollback workflow, whether one person or several volunteers contribute. Use it unless the owner explicitly approves a different plan. Last updated 2026-12-11.
 
 Committing saves a local snapshot. Pushing publishes Git history to GitHub. Merging combines reviewed changes into `main`. Deploying changes the running site. These are separate actions; completing one does not authorize the next.
 
@@ -9,7 +9,7 @@ Committing saves a local snapshot. Pushing publishes Git history to GitHub. Merg
 
 The owner approves the release decisions in chat or on the pull request. The agent executes the authorized Git, staging, production, verification, and tagging steps. A single message can authorize multiple named actions, such as publishing the review branch and deploying that branch to staging. Production approval applies to the exact merged commit verified on final staging and can cover the deployment, service restart, live verification, and release tag. Include compatible rollback authority in that approval if the agent should be able to recover without another handoff.
 
-When the release version is known before branch review, include the numbered changelog in the release PR before its staging round. This lets one PR cover both the behavior and its release notes. If the notes change after final staging, test the resulting merged commit again.
+Keep release notes under `## [UNRELEASED]` during development and testing ahead of release day. On the day of production deployment, move the notes to the numbered section and use that day's date in the `America/Los_Angeles` time zone. Run the required review and staging checks for the dated commit before requesting production approval. If deployment moves to another day, correct the date through the reviewed workflow and repeat final staging and approval for the new commit.
 
 ### Authenticated access
 
@@ -227,7 +227,7 @@ python -m dotenv run -- python manage.py collectstatic --noinput
 
 Begin only after the owner explicitly approves the exact merged release commit tested on final staging for production deployment.
 
-Before requesting approval, move the release's `CHANGELOG.md` entries out of `## [UNRELEASED]` into its numbered section through the reviewed branch process. Merge that preparation and test the resulting exact `main` commit on staging. Production must have `RELEASE_ENV=production` so the release check enforces production settings and blocks unreleased changelog entries. Do not edit release notes or code after approval without repeating final staging and approval.
+On the production deployment day, move the release's `CHANGELOG.md` entries out of `## [UNRELEASED]` into the numbered section through the reviewed branch process. Date the section for that day's production deployment in Pacific time. Merge that preparation and test the resulting exact `main` commit on staging. Production must have `RELEASE_ENV=production` so the release check enforces production settings and blocks unreleased changelog entries. Do not edit release notes or code after approval without repeating final staging and approval.
 
 1. SSH into the server and enter the application directory:
 
@@ -326,7 +326,7 @@ A server rollback does not remove a merge from GitHub. Repair shared history wit
 
 ## Release Hygiene
 
-- User-visible changes go under `## [UNRELEASED]` until release preparation. Include numbered release notes before final staging so approval covers the entire release commit.
+- User-visible changes go under `## [UNRELEASED]` until deployment day. Use the Pacific date of production deployment for the numbered release notes and include them before final staging.
 - Production versions use immutable tags such as `v1.1.2`, created after the deployed site is verified. Never move or reuse a pushed tag; choose the next version for a corrected release or hotfix.
 - Security-sensitive changes include targeted tests in the same branch.
 - Do not deploy without time to monitor and verify the result.
